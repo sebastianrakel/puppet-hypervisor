@@ -67,6 +67,7 @@ define hypervisor::network::bridge (
   Optional[Integer] $dhcp_pool_size = undef,
   Optional[Integer] $mtu = undef,
   Boolean $manage_firewall = true,
+  Boolean $nat = false,
 ) {
   $bridge_interface_name = "br-${network_name}0"
   $is_dhcp_server = $dhcp_pool_size and $dhcp_pool_offset
@@ -120,6 +121,7 @@ define hypervisor::network::bridge (
       has_link_section => $mtu != undef,
       mtu              => $mtu,
       dns_v4           => $dns_v4,
+      nat              => $nat,
     }),
   }
 
@@ -128,7 +130,7 @@ define hypervisor::network::bridge (
     bridge       => $bridge_interface_name,
   }
 
-  if ($is_dhcp_server and $manage_firewall) {
+  if ($manage_firewall) {
     nftables::rule {
       "default_in-qemu_udp_dns_${name}":
         content => "iifname \"${bridge_interface_name}\" udp dport 53 accept";
@@ -136,9 +138,11 @@ define hypervisor::network::bridge (
         content => "iifname \"${bridge_interface_name}\" tcp dport 53 accept";
     }
 
-    nftables::rule {
-      "default_in-qemu_dhcpv4_${name}":
-        content => "iifname \"${bridge_interface_name}\" meta l4proto udp udp dport 67 accept";
+    if ($is_dhcp_server) {
+      nftables::rule {
+        "default_in-qemu_dhcpv4_${name}":
+          content => "iifname \"${bridge_interface_name}\" meta l4proto udp udp dport 67 accept";
+      }
     }
 
     nftables::rule {
@@ -153,22 +157,29 @@ define hypervisor::network::bridge (
         content => "iifname \"${bridge_interface_name}\" oifname \"${bridge_interface_name}\" accept",
     }
 
-    nftables::rule {
-      "POSTROUTING-qemu_ignore_multicast_${name}":
-        table   => 'ip-nat',
-        content => "ip saddr ${network_v4} ip daddr 224.0.0.0/24 return";
-      "POSTROUTING-qemu_ignore_broadcast_${name}":
-        table   => 'ip-nat',
-        content => "ip saddr ${network_v4} ip daddr 255.255.255.255 return";
-      "POSTROUTING-qemu_masq_tcp_${name}":
-        table   => 'ip-nat',
-        content => "meta l4proto tcp ip saddr ${network_v4} ip daddr != ${network_v4} masquerade to :1024-65535";
-      "POSTROUTING-qemu_masq_udp_${name}":
-        table   => 'ip-nat',
-        content => "meta l4proto udp ip saddr ${network_v4} ip daddr != ${network_v4} masquerade to :1024-65535";
-      "POSTROUTING-qemu_masq_ip_${name}":
-        table   => 'ip-nat',
-        content => "ip saddr ${network_v4} ip daddr != ${network_v4} masquerade";
+    if ($nat) {
+      nftables::rule {
+        "default_fwd-nat_to_internet_${name}":
+          content => "iifname \"${bridge_interface_name}\" oifname \"${facts['networking'][primary]}\" accept",
+      }
+
+      nftables::rule {
+        "POSTROUTING-qemu_ignore_multicast_${name}":
+          table   => 'ip-nat',
+          content => "ip saddr ${network_v4} ip daddr 224.0.0.0/24 return";
+        "POSTROUTING-qemu_ignore_broadcast_${name}":
+          table   => 'ip-nat',
+          content => "ip saddr ${network_v4} ip daddr 255.255.255.255 return";
+        "POSTROUTING-qemu_masq_tcp_${name}":
+          table   => 'ip-nat',
+          content => "meta l4proto tcp ip saddr ${network_v4} ip daddr != ${network_v4} masquerade to :1024-65535";
+        "POSTROUTING-qemu_masq_udp_${name}":
+          table   => 'ip-nat',
+          content => "meta l4proto udp ip saddr ${network_v4} ip daddr != ${network_v4} masquerade to :1024-65535";
+        "POSTROUTING-qemu_masq_ip_${name}":
+          table   => 'ip-nat',
+          content => "ip saddr ${network_v4} ip daddr != ${network_v4} masquerade";
+      }
     }
   }
 }
